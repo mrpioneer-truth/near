@@ -221,6 +221,7 @@ table.hist{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}
 .full .sit.pass{max-width:340px;text-align:left;margin:-26px 0 40px}
 .full .sit.pass p{color:#aeaeb2;margin:0}
 </style>
+<link rel="stylesheet" href="cinematic.css">
 </head>
 <body>
 <div id="app"></div>
@@ -301,21 +302,22 @@ const AU = (() => {
     x.sfxSend = g(); x.sfxSend.gain.value = 0.22; x.sfx.connect(x.sfxSend); x.sfxSend.connect(x.verb);
     return x;
   }
-  const NEWS = { grave:[['news', 0.0, 0.95], ['crying', 3.1, 0.8]], calm:[['weather', 0.4, 0.6]] };
-  let newsBufs = {}, newsP = null, newsLive = [], newsTimers = [];
+  const NEWS = { grave:[['news', 0.0, 0.95], ['sfx-distress', 1.25, 0.48], ['crying', 5.3, 0.67]], calm:[['weather', 0.4, 0.6]] };
+  let newsBufs = {}, newsP = null, newsLive = [], newsTimers = [], newsVersion = 0;
   function loadNews(){
     if (newsP || !ctx) return newsP;
-    newsP = Promise.all(['news', 'crying', 'weather'].map(k => load(`audio/${k}.mp3`).then(b => { newsBufs[k] = b; }).catch(() => {})));
+    newsP = Promise.all(['news', 'crying', 'weather', 'sfx-distress'].map(k => load(`audio/${k}.mp3`).then(b => { newsBufs[k] = b; }).catch(() => {})));
     return newsP;
   }
   function stopNews(){
+    newsVersion++;
     newsTimers.forEach(clearTimeout); newsTimers = [];
     newsLive.forEach(s => { try { s.stop ? s.stop() : (s.pause(), s.currentTime = 0); } catch(e){} });
     newsLive = [];
     if (ctx && n) { const now = ctx.currentTime; n.duck.gain.cancelScheduledValues(now); n.duck.gain.setValueAtTime(n.duck.gain.value, now); n.duck.gain.linearRampToValueAtTime(1, now + 0.8); }
   }
-  async function playNews(kind){
-    stopNews();
+  async function playNews(kind, version){
+    if (version !== newsVersion) return;
     const seq = NEWS[kind] || [];
     if (fb) {
       seq.forEach(([k, at, gain]) => newsTimers.push(setTimeout(() => {
@@ -325,7 +327,9 @@ const AU = (() => {
       return;
     }
     if (!ctx || !n) return;
+    const context = ctx;
     await loadNews();
+    if (version !== newsVersion || ctx !== context) return;
     const now = ctx.currentTime + 0.05;
     n.duck.gain.cancelScheduledValues(now); n.duck.gain.setValueAtTime(n.duck.gain.value, now);
     n.duck.gain.linearRampToValueAtTime(kind === 'grave' ? 0.12 : 0.3, now + 1.5);
@@ -337,7 +341,17 @@ const AU = (() => {
       newsLive.push(s);
     });
   }
-  const SFX = ['take', 'take2', 'shuffle', 'boom', 'count'];
+  const SFX = ['take', 'take2', 'shuffle', 'boom', 'count',
+    'radio-check', 'room-voice', 'call-reply', 'liaison', 'shock'];
+  let voiceStop = null;
+  function stopVoice(){
+    if (voiceStop) voiceStop();
+    voiceStop = null;
+  }
+  function voice(name, gain){
+    stopVoice();
+    voiceStop = playSfx(name, { gain });
+  }
   let sfxBufs = {}, sfxP = null;
   function loadSfx(){
     if (sfxP || !ctx) return sfxP;
@@ -354,6 +368,7 @@ const AU = (() => {
         const a = new Audio(`audio/sfx-${name}.mp3`); a.volume = Math.min(1, gain);
         a.play().catch(() => {});
         if (o.dur) setTimeout(() => a.pause(), o.dur * 1000);
+        return () => a.pause();
       } catch(e){}
       return;
     }
@@ -363,6 +378,7 @@ const AU = (() => {
     s.buffer = b; s.playbackRate.value = o.rate || 1; g.gain.value = gain;
     s.connect(g); g.connect(n.sfx);
     s.start(ctx.currentTime + (o.delay || 0), 0, Math.min(b.duration, o.dur || b.duration));
+    return () => s.stop();
   }
   async function load(url){
     const r = await fetch(url);
@@ -438,9 +454,13 @@ const AU = (() => {
   }
   return {
     init,
-    news(kind){ if (initP) initP.then(() => playNews(kind)); else init().then(() => playNews(kind)); },
+    news(kind){
+      stopNews();
+      const version = newsVersion;
+      (initP || init()).then(() => playNews(kind, version));
+    },
     stopNews,
-    sfx: playSfx,
+    sfx: playSfx, voice, stopVoice,
     mood(t, b){ tension = t; boost = b || 0; apply(false); },
     shot(o){
       o = o || {};
@@ -464,6 +484,7 @@ const AU = (() => {
     },
     toggle(){
       muted = !muted;
+      if (muted) stopVoice();
       try { localStorage.setItem('near:muted', muted ? '1' : '0'); } catch(e){}
       if (!initP) init();
       apply(true);
@@ -508,10 +529,10 @@ const SC = {
     intro:'내일 아침 유인 우주선 헤론 7호가 발사됩니다. 처음으로 민간인 교사가 탑승하고, 발사는 이미 여러 번 미뤄졌습니다. 오늘 밤 기온은 영하로 떨어집니다.',
     meter:'회의실 8표',
     roles:[
-      { title:'부스터 제조사 엔지니어', side:'연기', kind:'calm',
+      { title:'부스터 제조사 엔지니어', portrait:'launch-engineer', voice:'room-voice', side:'연기', kind:'calm',
         brief:'당신은 고체 로켓 부스터를 만든 회사의 엔지니어입니다. 이음새를 막는 고무 O-링은 추우면 굳고, 이렇게 추운 날 발사한 적은 한 번도 없습니다.',
         mission:'발사를 미루게 하세요.' },
-      { title:'우주국 발사 책임자', side:'발사', kind:'grave',
+      { title:'우주국 발사 책임자', portrait:'launch-director', voice:'call-reply', side:'발사', kind:'grave',
         brief:'당신은 우주국의 발사 책임자입니다. 발사는 이미 여러 번 미뤄졌고, 의회와 언론과 전국의 교실이 지켜보고 있습니다.',
         mission:'오늘 밤 발사 승인을 받아내세요.' }
     ],
@@ -550,10 +571,10 @@ const SC = {
     intro:'냉전이 끝난 지 몇 해. 북쪽 연방의 레이더에 이웃 나라 노르디아 앞바다에서 솟아오르는 발사체 하나가 잡힙니다. 궤적이 적국 잠수함 미사일과 닮았습니다.',
     meter:'상황실 8표',
     roles:[
-      { title:'조기경보 레이더 장교', side:'보복', kind:'grave',
+      { title:'조기경보 레이더 장교', portrait:'radar-officer', voice:'call-reply', side:'보복', kind:'grave',
         brief:'당신은 레이더 당직 장교입니다. 이것이 레이더를 먼저 눈멀게 하려는 고공 핵폭발이라면, 몇 분 망설이는 사이 반격할 수단을 잃습니다.',
         mission:'경보를 끝까지 올려 보복 발사를 준비시키세요.' },
-      { title:'외무부 당직 연락관', side:'대기', kind:'calm',
+      { title:'외무부 당직 연락관', portrait:'duty-liaison', voice:'liaison', side:'대기', kind:'calm',
         brief:'당신은 외무부 당직자입니다. 몇 주 전 노르디아가 과학 로켓 발사를 알려 온 공문을 본 것 같습니다. 그 공문은 지금 손에 없습니다.',
         mission:'확인될 때까지 발사 결정을 막으세요.' }
     ],
@@ -620,7 +641,7 @@ function rulesHTML(){
 
 function newState(names, hand, mode, scen, roles){
   return { names, hand, mode, scen, roles, round:1, used:[new Set(), new Set()], banned:[new Set(), new Set()],
-           wins:[0,0], draws:0, history:[], cur:null, over:null, me:null, endFx:false, briefed:[false,false] };
+           wins:[0,0], draws:0, history:[], cur:null, over:null, me:null, newsOpen:null, briefed:[false,false] };
 }
 const avail0 = p => HANDS.filter(n => !S.banned[p].has(n));
 const sumsLeft = p => TOTAL - S.history.reduce((t, h) => t + h.sums[p], 0);
@@ -725,6 +746,7 @@ function histHTML(mode){
    SETUP
    ===================================================================== */
 function renderSetup(msg){
+  AU.stopVoice();
   closeSheet(); closePov(); toast('');
   window.onbeforeunload = null;
   AU.stopNews();
@@ -853,62 +875,95 @@ function countdown(words, done){
   AU.sfx('count', { gain: 0.55, dur: words.length * 0.85 });
   const step = () => {
     if (i >= words.length) { cd.remove(); done(); return; }
-    cd.innerHTML = `<div>${words[i]}</div>`;
+    const digit = Number(words[i]);
+    cd.innerHTML = Number.isInteger(digit)
+      ? `<div class="cine-count pv-leds">${NEAR_POV.ledHTML(digit, 'round')}</div>`
+      : `<div>${words[i]}</div>`;
     buzz(i === words.length - 1 ? 40 : 10);
     i++; later(850, step);
   };
   step();
 }
 
+function cinemaDeck(score, round, label, number, tone){
+  const led = NEAR_POV.ledHTML;
+  const pair = score.map(n => led(n, 'score')).join('<b aria-hidden="true">:</b>');
+  return `<div class="pv-device cine-device">
+    <img src="assets/device.webp" alt="" draggable="false">
+    <div class="pv-screen">
+      <div class="pv-g c-score"><i>점수</i><div class="pv-leds" data-score aria-label="${score.join(' 대 ')}">${pair}</div></div>
+      <div class="pv-g c-round"><i>라운드</i><div class="pv-leds">${led(round, 'round')}</div></div>
+      <div class="pv-g c-${tone}"><i>${label}</i><div class="pv-leds" data-display>${led(number, tone)}</div></div>
+    </div>
+  </div>`;
+}
+
+function portrait(role){
+  return `<img class="cine-portrait" src="img/${role.portrait}.webp" alt="" draggable="false">`;
+}
+
 function renderResult(r, onNext){
   mood('showdown');
-  AU.shot({ rate:1, gain:0.9 });
-  const tChip = 300, tTotal = 1250, tStat = [2100, 2800], tVerdict = 3600;
-  const fc = (v, d, round) => `<div class="fc ${round ? 'round' : ''}" style="--d:${d}ms"><div class="in"><div class="f num">${v}</div><div class="k"></div></div></div>`;
-  const down = '<div class="fc down"><div class="in"><div class="f"></div><div class="k"></div></div></div>';
-  const row = p => `<div class="row p${p}" id="row${p}">
-    <div><div class="nm"><i class="dot"></i>${nm(p)}</div><div class="cards">${down}${down}</div></div>
-    <div class="stat later" style="--d:${tStat[p]}ms">
-      <div class="cap">목표</div><div class="g num">${r.sums[p]}</div>
-      <div class="d num later" style="--d:${tVerdict - 300}ms">거리 ${r.d[p]}</div>
-    </div></div>`;
-  const end = checkEnd();
-  let vTitle, vSub;
-  const sc = scenOf(S), story = sc.rounds[r.round - 1].r[r.w === -1 ? 2 : S.roles[r.w]];
-  if (r.w === -1) { vTitle = `<h1 style="color:var(--mute)">무승부</h1>`; vSub = '표는 움직이지 않습니다. 아무도 0–5를 잃지 않습니다.'; }
-  else { vTitle = `<h1 class="p${r.w}" style="color:var(--pc)">${nm(r.w)}</h1>`;
-         vSub = `표 한 장이 ‘${roleOf(S, r.w).side}’ 쪽으로 넘어갑니다.<br>${nm(r.ban.p)}님은 이제 <b style="color:var(--ink)">${r.ban.n}</b>을 낼 수 없습니다.`; }
-  vTitle += `<p class="story">${story}</p>`;
-
-  app.innerHTML = `<div>
-    ${header(r.round, r.round - 1)}
-    <div class="table">
-      ${row(0)}
-      <div class="pot">
-        <div class="chiprow"><span class="p0">${fc(r.hand[0], tChip, true)}</span><span class="plus later" style="--d:${tChip}ms">+</span><span class="p1">${fc(r.hand[1], tChip, true)}</span><span class="plus later" style="--d:${tChip}ms">× 2</span></div>
-        <div class="t num later" style="--d:${tTotal}ms">${r.T}</div>
-        <div class="cap later" style="--d:${tTotal}ms;margin-top:4px">공용 합</div>
+  const sc = scenOf(S), rd = sc.rounds[r.round - 1], ended = checkEnd();
+  const scoreAfter = S.wins.slice(), voteAfter = votes(S, r.round);
+  const scoreBefore = scoreAfter.map((n, p) => p === r.w ? n - 1 : n);
+  const led = NEAR_POV.ledHTML;
+  const side = r.w === -1 ? null : roleOf(S, r.w).side;
+  const title = side === null ? '무승부' : `${nm(r.w)} 승리`;
+  const sub = side === null ? '표는 그대로입니다. 두 사람 모두 칩을 유지합니다.'
+    : `‘${side}’에 한 표가 넘어갑니다. ${nm(r.ban.p)}님은 칩 ${r.ban.n}을 다시 낼 수 없습니다.`;
+  const row = p => {
+    const role = roleOf(S, p);
+    return `<article class="cine-seat p${p}" data-seat="${p}">
+      ${portrait(role)}
+      <div class="cine-seat-name"><small>${role.title}</small><strong>${nm(p)}</strong></div>
+      <div class="cine-reading">
+        <div class="cine-reveal" data-step="2"><span>목표</span><div class="pv-leds">${led(r.sums[p], 'target')}</div></div>
+        <div class="cine-reveal" data-step="3"><span>거리</span><div class="pv-leds">${led(r.d[p], 'common')}</div></div>
       </div>
-      ${row(1)}
+    </article>`;
+  };
+  const chip = n => `<img src="assets/chip/${n}.webp" alt="${n}">`;
+  app.innerHTML = `<section class="cine cine-round fade">
+    <div class="cine-top"><span class="cine-label">${rd.t} · ${rd.k}</span>
+      <div class="tools"><button class="tbtn" data-act="hist">기록</button><button class="tbtn" data-act="rules">규칙</button><button class="tbtn" data-act="snd">${AU.muted ? '소리 끔' : '소리'}</button><button class="tbtn" data-act="quit">종료</button></div>
     </div>
-    <div class="verdict later" style="--d:${tVerdict}ms">${vTitle}<p>${vSub}</p></div>
-    <div class="fill"></div>
-    <button class="btn later" id="next" style="--d:${tVerdict + 500}ms;margin-top:22px">${end ? '최종 결과' : '다음 라운드'}</button>
-  </div>`;
+    <h1>점수 공개</h1>
+    ${cinemaDeck(scoreBefore, r.round, '공용 합', null, 'common')}
+    <div class="cine-equation cine-reveal" data-step="1" aria-label="(${r.hand[0]} 더하기 ${r.hand[1]}) 곱하기 2">
+      <span aria-hidden="true">(</span>${chip(r.hand[0])}<span aria-hidden="true">+</span>${chip(r.hand[1])}<span aria-hidden="true">) × 2</span>
+    </div>
+    <div class="cine-seats">${row(0)}${row(1)}</div>
+    ${meterHTML(S, r.round - 1)}
+    <div class="cine-verdict cine-reveal" data-step="3" aria-live="polite"><h2>${title}</h2>
+      <p>${rd.r[r.w === -1 ? 2 : S.roles[r.w]]}</p><p class="cine-sub">${sub}</p>
+    </div>
+    <button class="btn cine-action" id="next" disabled>${ended ? '최종 결과' : '다음 라운드'}</button>
+  </section>`;
   bindHeader();
-  later(tChip + 200, () => buzz(12));
-  later(tTotal, () => { buzz(25); AU.sfx('boom', { gain: 0.55, dur: 1.6 }); });
-  later(tVerdict, () => {
-    buzz(r.w === -1 ? 20 : [30, 60, 30]);
-    setMeter(votes(S, r.round));
-    if (r.w !== -1) {
-      const W = document.getElementById('row' + r.w), L = document.getElementById('row' + (1 - r.w));
-      W && W.classList.add('win'); L && L.classList.add('lose');
-      AU.stutter(0.11, 6);
-      if (S.wins[r.w] >= WIN - 1) AU.shot({ rate:0.82, gain:0.8 });   // match point or decisive
-    }
+  const scene = app.querySelector('.cine-round');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reveal = step => scene.querySelectorAll(`[data-step="${step}"]`).forEach(el => el.classList.add('revealed'));
+  const beat = (ms, action) => {
+    const run = () => { if (scene.isConnected) action(); };
+    if (reduced) run(); else later(ms, run);
+  };
+  beat(180, () => { reveal(1); AU.sfx('take2', { gain:0.45 }); });
+  beat(820, () => {
+    scene.querySelector('[data-display]').innerHTML = led(r.T, 'common');
+    reveal(2); buzz(22); AU.sfx('boom', { gain:0.42, dur:0.85 });
   });
-  app.querySelector('#next').onclick = () => { app.querySelector('#next').disabled = true; onNext(); };
+  beat(1820, () => {
+    const display = scene.querySelector('[data-score]');
+    display.setAttribute('aria-label', scoreAfter.join(' 대 '));
+    display.innerHTML = scoreAfter.map(n => led(n, 'score')).join('<b aria-hidden="true">:</b>');
+    if (r.w !== -1) scene.querySelector(`[data-seat="${r.w}"]`).classList.add('cine-winner');
+    setMeter(voteAfter); reveal(3);
+    buzz(r.w === -1 ? 16 : [30, 60, 30]);
+    if (ended && r.w !== -1 && roleOf(S, r.w).kind === 'grave') AU.voice('shock', 0.65);
+    scene.querySelector('#next').disabled = false;
+  });
+  scene.querySelector('#next').onclick = e => { e.currentTarget.disabled = true; AU.stopVoice(); onNext(); };
 }
 
 function renderIntro(btnLabel, onGo){
@@ -925,7 +980,7 @@ function renderIntro(btnLabel, onGo){
     <button class="btn" id="go">${btnLabel}</button>
   </div>`;
   app.querySelector('#snd').onclick = e => { AU.toggle(); e.target.textContent = AU.muted ? '소리 끔' : '소리'; };
-  app.querySelector('#go').onclick = () => { AU.init(); buzz(10); onGo(); };
+  app.querySelector('#go').onclick = () => { AU.init(); AU.voice('radio-check', 0.52); buzz(10); onGo(); };
 }
 function renderBrief(p, onGo){
   const sc = scenOf(S), r = roleOf(S, p), o = roleOf(S, 1 - p);
@@ -933,13 +988,15 @@ function renderBrief(p, onGo){
   app.innerHTML = `<div class="full brief p${p} fade">
     <div class="bar"></div>
     <div class="cap">${sc.date} · ${nm(p)}</div>
+    <div class="cine-brief-shot">${portrait(r)}</div>
     <h1>${r.title}</h1>
     <p>${r.brief}</p>
     <div class="mbox">${r.mission}</div>
     <p class="small">상대는 ${o.title}입니다.<br>${sc.meter}는 4:4로 시작합니다. 판을 이길 때마다 한 표가 당신 쪽으로 오고, 끝까지 4:4면 동전으로 정합니다.</p>
     <button class="btn" id="go">알겠습니다</button>
   </div>`;
-  app.querySelector('#go').onclick = () => { buzz(15); onGo(); };
+  if (r.voice) AU.voice(r.voice, 0.55);
+  app.querySelector('#go').onclick = () => { AU.stopVoice(); buzz(15); onGo(); };
 }
 
 function newsHTML(){
@@ -957,13 +1014,15 @@ function newsHTML(){
     const ok = O.seat === p;
     return `<div class="p${p}"><span><i class="dot"></i>${nm(p)} · ${roleOf(S, p).title}</span><span style="color:${ok ? 'var(--ink)' : 'var(--mute)'}">임무 ${ok ? '달성' : '실패'}${O.tie ? ' · 동전' : ''}</span></div>`;
   }).join('');
-  return `<section class="news">
-    <div class="shot"><div class="im" style="background-image:url(${E.img})"></div><div class="tag ${O.kind}">${E.tag}</div></div>
-    <div class="cap">당신의 결정으로 세상은 이렇게 됐습니다</div>
-    <h1>${E.head}</h1>
+  return `<section class="news cine-news" id="news-panel" tabindex="-1">
+    <div class="cine-broadcast">
+      <div class="cine-label"><span class="cine-signal ${O.kind}"></span>${E.tag} · ${sc.title}</div>
+      <div class="cine-footage"><img src="${E.img}" alt=""></div>
+      <h2>${E.head}</h2>
+    </div>
     ${coin}
-    <ul>${E.lines.map((l, i) => `<li class="later" style="--d:${700 + i * 1100}ms">${l}</li>`).join('')}</ul>
-    <p class="note later" style="--d:${700 + E.lines.length * 1100}ms">${note}</p>
+    <ul>${E.lines.map(l => `<li>${l}</li>`).join('')}</ul>
+    <p class="note">${note}</p>
     <div class="cap">결정 기록 · ${sc.meter} ${O.tie ? '4:4 · 동전 → ' : ''}<span class="p${fin}" style="color:var(--pc)">${side}</span>${O.tie ? '' : ` ${v[fin]}:${v[1 - fin]}`}</div>
     <table class="hist"><tr><th>시각</th><th>안건</th><th>공용 합</th><th>결정</th><th>표</th></tr>${rows}</table>
     <div style="height:26px"></div>
@@ -976,14 +1035,13 @@ function renderEnd(){
   window.onbeforeunload = null;
   mood('end');
   const e = S.over, on = S.mode === 'online';
-  const fxKey = on ? 'g' + NET.game : 'x';
-  const first = on ? NET.endFx !== fxKey : !S.endFx;
-  if (first) {
-    if (on) NET.endFx = fxKey; else S.endFx = true;
-    const kind = outcomeOf(S).kind;
-    if (kind === 'grave') { AU.shot({ rate:0.7, gain:1 }); AU.shot({ rate:0.55, gain:0.7, delay:0.45 }); }
-    AU.news(kind);
-  }
+  const outcome = outcomeOf(S);
+  const fx = on ? NET : S;
+  const outcomeKey = `${on ? NET.game : 'offline'}:${e.w}:${outcome.seat}`;
+  const newsOpen = fx.newsOpen === outcomeKey;
+  const mounted = app.querySelector('.cine-end')?.dataset.outcome === outcomeKey;
+  const logOpen = mounted && app.querySelector('.cine-log')?.open;
+  if (!mounted) AU.stopNews();
   const me = S.me, op = on ? 1 - me : null;
   const remain = p => S.history.every(h => h.secret[p]) ? ONES.filter(n => !S.history.some(h => h.secret[p].includes(n))).join(' ') : '?';
   let ver = '', btns;
@@ -997,21 +1055,46 @@ function renderEnd(){
   } else {
     btns = `<div class="btnrow"><button class="btn sec" id="home">설정</button><button class="btn" id="again">다시</button></div>`;
   }
-  app.innerHTML = `<div class="fade ${first ? '' : 'still'}">
-    ${newsHTML()}
-    <div class="final sm ${e.w === -1 ? '' : 'p' + e.w}">
-      <div class="cap">${esc(e.why)}</div>
-      <h1 style="color:${e.w === -1 ? 'var(--mute)' : 'var(--pc)'}">${e.w === -1 ? '무승부' : nm(e.w)}</h1>
-      <div class="score num"><span style="color:var(--a)">${S.wins[0]}</span><span class="s">:</span><span style="color:var(--b)">${S.wins[1]}</span></div>
-      <p>${nm(0)} · ${nm(1)}${S.draws ? ` · 무승부 ${S.draws}` : ''}</p>
-      <p class="num" style="margin-top:6px">남은 카드 <span style="color:var(--a)">${remain(0)}</span> · <span style="color:var(--b)">${remain(1)}</span></p>
-      ${ver}
+  const decision = roleOf(S, outcome.seat);
+  const v = votes(S);
+  app.innerHTML = `<section class="cine cine-end ${mounted ? '' : 'fade'}" data-outcome="${outcomeKey}">
+    <div class="cine-top"><span class="cine-label">최종 결과 · ${outcome.sc.title}</span>
+      <button class="tbtn" id="end-sound">${AU.muted ? '소리 끔' : '소리'}</button>
     </div>
-    <div class="cap">기록 · 전체 공개</div>
-    ${histHTML('known')}
-    <div style="height:32px"></div>
+    <div class="cine-finale">
+      ${portrait(decision)}
+      <div class="cine-finale-text">
+        <span class="cine-label">${esc(e.why)}</span>
+        <h1>${e.w === -1 ? '무승부' : `${nm(e.w)} 승리`}</h1>
+        <p>${decision.title} · ${decision.side}${outcome.tie ? ' · 동전으로 결정' : ''}</p>
+      </div>
+    </div>
+    ${cinemaDeck(S.wins, Math.max(1, S.history.length), '확보 표', v[outcome.seat], 'target')}
+    <p class="cine-match">${nm(0)} · ${nm(1)}${S.draws ? ` · 무승부 ${S.draws}` : ''}</p>
+    ${meterHTML(S)}
+    ${ver}
+    <button class="btn cine-action" id="reveal-news" ${newsOpen ? 'hidden' : ''}>뉴스 공개</button>
+    <div id="news-content" ${newsOpen ? '' : 'hidden'}>${newsHTML()}</div>
+    <details class="cine-log" ${logOpen ? 'open' : ''}>
+      <summary>전체 카드 기록</summary>
+      <p>남은 카드 · ${nm(0)} ${remain(0)} / ${nm(1)} ${remain(1)}</p>
+      ${histHTML('known')}
+    </details>
     ${btns}
-  </div>`;
+  </section>`;
+  app.querySelector('#end-sound').onclick = e => {
+    AU.toggle();
+    e.currentTarget.textContent = AU.muted ? '소리 끔' : '소리';
+  };
+  app.querySelector('#reveal-news').onclick = e => {
+    fx.newsOpen = outcomeKey;
+    e.currentTarget.hidden = true;
+    app.querySelector('#news-content').hidden = false;
+    const panel = app.querySelector('#news-panel');
+    panel.focus({ preventScroll:true });
+    panel.scrollIntoView({ behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block:'start' });
+    AU.news(outcome.kind);
+  };
   if (on) {
     app.querySelector('#home').onclick = leaveOnline;
     app.querySelector('#again').onclick = () => { app.querySelector('#again').disabled = true; FB.set(FB.ref(`${gpath()}/rematch/p${S.me}`), true).catch(e => toast(fbErr(e), 3000)); };
