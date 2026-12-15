@@ -26,10 +26,10 @@ const HAND_FIT = { x: 250, y: 170, k: 0.8 };
 const ROI = { x: 330, y: 40, w: 1000, h: 860 };
 const CORE = { x: 420, w: 660 };   // horizontal band that must stay visible on narrow screens
 const CARD = { w: 236, h: 330, px: 0.84, py: 0.86 };   // pinch point inside the card (fractions)
-const CHIP = { w: 170, h: 170, px: 0.9, py: 0.55 };
+const CHIP = { w: 170, h: 170, px: 0.91, py: 0.52 };
 const LAY_PERSPECTIVE = 700;   // per-object perspective so laid cards foreshorten
 const LAY_SCALE = 0.78;        // laid objects sit further from the lens than held ones
-const SLOTS = { card0: [500, 600, -9], card1: [625, 612, 7], chip: [860, 640, 0] };   // stage x, y, rotation
+const SLOTS = { card0: [495, 592, -8], card1: [645, 604, 5], chip: [570, 729, -8] };   // stage x, y, rotation
 const LED_COLOR = { score: 'red', round: 'green', target: 'blue', common: 'white' };
 
 // thumb of every frame in hand-photo pixels: tip x, y, base x, y, width.
@@ -76,8 +76,9 @@ function thumbOf(set, k){
 }
 const poseOf = k => POSE[k] || POSE_DEFAULT;
 
-function gripOf(set, k){
-  const [tx, ty, bx, by] = thumbOf(set, k), t = poseOf(k).t;
+function gripOf(set, k, kind){
+  const [tx, ty, bx, by] = thumbOf(set, k);
+  const t = kind === 'chip' ? 0.19 : poseOf(k).t;
   return [tx + (bx - tx) * t, ty + (by - ty) * t];
 }
 
@@ -85,7 +86,7 @@ function gripOf(set, k){
 function thumbClip(th){
   const [tx, ty, bx, by, w] = th;
   const len = Math.hypot(bx - tx, by - ty) || 1;
-  const u = [(bx - tx) / len, (by - ty) / len], n = [-u[1], u[0]], r = w * 0.66;
+  const u = [(bx - tx) / len, (by - ty) / len], n = [-u[1], u[0]], r = w * 0.57;
   const c = [tx + u[0] * r * 0.55, ty + u[1] * r * 0.55];
   const pts = [];
   for (let a = 0; a <= 180; a += 20) {
@@ -93,13 +94,25 @@ function thumbClip(th){
     pts.push([c[0] + r * (n[0] * ca - u[0] * sa), c[1] + r * (n[1] * ca - u[1] * sa)]);
   }
   pts.push([bx - n[0] * r, by - n[1] * r], [bx + n[0] * r, by + n[1] * r]);
-  return `polygon(${pts.map(p => `${p[0].toFixed(1)}px ${p[1].toFixed(1)}px`).join(',')})`;
+  const angle = Math.atan2(u[0], -u[1]) * 180 / Math.PI;
+  const center = (a, b) => ((a - 800) * u[0] + (b - 450) * u[1]).toFixed(1);
+  const cap = (a, d) => `calc(50% + ${Number(center(...a)) + d}px)`;
+  const feather = `linear-gradient(${angle}deg, transparent ${cap([tx, ty], -20)},
+    #000 ${cap([tx, ty], 4)}, #000 ${cap([bx, by], -36)}, transparent ${cap([bx, by], 0)})`;
+  return { clip: `polygon(${pts.map(p => `${p[0].toFixed(1)}px ${p[1].toFixed(1)}px`).join(',')})`, feather };
 }
 
 function ledHTML(n, kind){
   const ok = Number.isInteger(n) && n >= 0 && n <= 23;
-  return `<span class="led led-${kind}">${ok ? `<img src="${ASSET}led/${LED_COLOR[kind]}/${n}.webp" alt="${n}" draggable="false">` : '<i></i>'}</span>`;
+  const digit = `<span class="led-text">${n}</span><img src="${ASSET}led/${LED_COLOR[kind]}/${n}.webp" alt="" aria-hidden="true" draggable="false">`;
+  return `<span class="led led-${kind}">${ok ? digit : '<i></i>'}</span>`;
 }
+document.addEventListener('load', event => {
+  const img = event.target;
+  if (img instanceof HTMLImageElement && img.parentElement?.classList.contains('led') && img.naturalWidth) {
+    img.parentElement.classList.add('has-glyph');
+  }
+}, true);
 
 /* ===================================================================== rig */
 function makeRig(root, setId){
@@ -119,7 +132,7 @@ function makeRig(root, setId){
   let frame = null;
 
   function objStyle(it, k){
-    const S = it.kind === 'card' ? CARD : CHIP, p = poseOf(k), [gx, gy] = gripOf(set, k);
+    const S = it.kind === 'card' ? CARD : CHIP, p = poseOf(k), [gx, gy] = gripOf(set, k, it.kind);
     const left = gx - S.px * S.w + (it.dx || 0), top = gy - S.py * S.h + (it.dy || 0);
     const fan = it.fan ? ' translate(-34px,-14px) rotate(-14deg)' : '';
     return `left:${left}px;top:${top}px;width:${S.w}px;height:${S.h}px;transform-origin:${S.px * S.w}px ${S.py * S.h}px;` +
@@ -132,9 +145,11 @@ function makeRig(root, setId){
     if (f !== frame) {
       frame = f;
       himg.src = timg.src = src(f);
-      timg.style.clipPath = timg.style.webkitClipPath = thumbClip(thumbOf(set, f));
+      const mask = thumbClip(thumbOf(set, f));
+      timg.style.clipPath = mask.clip;
+      timg.style.maskImage = mask.feather;
     }
-    held.innerHTML = (items || []).map(it => `<div class="pv-obj ${it.kind}${it.blur ? ' blur' : ''}" style="${objStyle(it, f)}"></div>`).join('');
+    held.innerHTML = (items || []).map(it => `<div class="pv-obj pv-obj-${it.kind}${it.blur ? ' blur' : ''}" style="${objStyle(it, f)}"></div>`).join('');
   }
   function jitter(amount){
     if (reduced()) return;
@@ -142,26 +157,32 @@ function makeRig(root, setId){
     jit.style.transform = `translate(${rand(-5, 5) * a}px,${rand(-4, 4) * a}px) rotate(${rand(-0.5, 0.5) * a}deg)`;
   }
   const toStage = (x, y) => [HAND_FIT.x + x * HAND_FIT.k, HAND_FIT.y + y * HAND_FIT.k];
-  function layHTML(kind, n, x, y, rot, tilt, blur){
-    const S = kind === 'card' ? CARD : CHIP, w = S.w * HAND_FIT.k * LAY_SCALE, h = S.h * HAND_FIT.k * LAY_SCALE;
-    return `<div class="pv-lay ${kind}${blur ? ' blur' : ''}" data-lay="${kind}${n}" style="left:${x - w / 2}px;top:${y - h / 2}px;width:${w}px;height:${h}px;` +
-           `transform:perspective(${LAY_PERSPECTIVE}px) rotateX(${tilt}deg) rotate(${rot}deg);background-image:url(${ASSET}${kind}/${n}.webp)"></div>`;
+  function layHTML(kind, n, x, y, rot, tilt, scale, settled){
+    const S = kind === 'card' ? CARD : CHIP, w = S.w * HAND_FIT.k * scale, h = S.h * HAND_FIT.k * scale;
+    const shadow = settled ? `<span class="pv-contact" style="width:${w * 0.95}px;height:${h * 0.42}px"></span>` : '';
+    return `<div class="pv-place" data-lay="${kind}${n}" style="left:${x}px;top:${y}px">${shadow}` +
+           `<div class="pv-lay pv-obj-${kind} ${settled ? 'settled' : 'blur'}" style="left:${-w / 2}px;top:${-h / 2}px;width:${w}px;height:${h}px;` +
+           `transform:perspective(${LAY_PERSPECTIVE}px) rotateX(${tilt}deg) rotate(${rot}deg);background-image:url(${ASSET}${kind}/${n}.webp)"></div></div>`;
   }
-  // stop-motion flight from the fingers to a spot on the table
-  async function fly(kind, n, slot){
-    const [sx, sy] = toStage(...gripOf(set, frame || frames[0]));
+  // Move from the middle of the held piece, rather than from the pinch point.
+  async function fly(kind, n, slot, releaseFrame = frame || frames[0]){
+    const S = kind === 'card' ? CARD : CHIP, p = poseOf(releaseFrame);
+    const [gx, gy] = gripOf(set, releaseFrame, kind), rad = p.rot * Math.PI / 180;
+    const dx = (0.5 - S.px) * S.w, dy = (0.5 - S.py) * S.h;
+    const [sx, sy] = toStage(gx + dx * Math.cos(rad) - dy * Math.sin(rad),
+      gy + dx * Math.sin(rad) + dy * Math.cos(rad));
     const [ex, ey, er] = SLOTS[slot];
-    const key = `${kind}${n}`;
-    for (const [t, tilt, blur] of [[0.4, 20, true], [0.8, 44, true], [1, 56, false]]) {
-      const old = drops.querySelector(`[data-lay="${key}"]`);
-      if (old) old.remove();
-      drops.insertAdjacentHTML('beforeend', layHTML(kind, n, sx + (ex - sx) * t, sy + (ey - sy) * t, er * t, tilt, blur));
+    for (const t of [0.32, 0.74, 1]) {
+      drops.querySelector(`[data-lay="${kind}${n}"]`)?.remove();
+      const y = sy + (ey - sy) * t - Math.sin(t * Math.PI) * 22;
+      drops.insertAdjacentHTML('beforeend', layHTML(kind, n, sx + (ex - sx) * t, y,
+        p.rot + (er - p.rot) * t, p.rx + (57 - p.rx) * t, 1 + (LAY_SCALE - 1) * t, t === 1));
       if (t < 1) await wait(STEP * 0.8);
     }
   }
   function lay(kind, n, slot){
     const [x, y, r] = SLOTS[slot];
-    drops.insertAdjacentHTML('beforeend', layHTML(kind, n, x, y, r, 56, false));
+    drops.insertAdjacentHTML('beforeend', layHTML(kind, n, x, y, r, 57, LAY_SCALE, true));
   }
   function clearDrops(){ drops.innerHTML = ''; }
   function kick(){ root.classList.remove('pv-kick'); void root.offsetWidth; root.classList.add('pv-kick'); }
@@ -299,7 +320,7 @@ function pick(o){
     phase = 'laying';
     await step(ROLE.open, [{ kind: 'card', n: two[0], fan: true, blur: true }, { kind: 'card', n: two[1], blur: true }]);
     rig.show(ROLE.fist, []);
-    await Promise.all([rig.fly('card', two[0], 'card0'), rig.fly('card', two[1], 'card1')]);
+    await Promise.all([rig.fly('card', two[0], 'card0', ROLE.open), rig.fly('card', two[1], 'card1', ROLE.open)]);
     await rollTarget();
     phase = o.needChip ? 'chip' : 'ready';
     if (o.needChip) await step(ROLE.open, heldItems({ blur: true }));
